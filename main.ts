@@ -19,8 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
 
+// Skyline Rings: a cartoon-anime 2.5D flight game. Chase the golden rings over patchwork
+// fields, rivers and villages, watch your airspeed and stall warning, then line up and land
+// on runway 27. The whole game lives in game/index.html, drawn with canvas, no network.
+const GAME_TITLE = 'Skyline Rings';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+console.log(`${GAME_TITLE}: packaging game, screenshots and dossier`);
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
