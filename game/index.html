@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Skyline Rings — Flight Game</title>
+<title>Skyline Rings: Aerobatic Combo Landing</title>
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#07182b;font-family:"Avenir Next",Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff}
   #wrap{position:fixed;inset:0}
@@ -66,8 +66,8 @@
       </g>
     </svg>
     <h1>Skyline Rings</h1>
-    <div class="sub">Golden Hour Flight</div>
-    <p>Thread the golden rings over the river valley, then line up with the runway and land gently to clear the level. Watch your speed — too slow and you stall, too steep and the ground wins.</p>
+    <div class="sub">Aerobatic Combo Landing</div>
+    <p>Thread the golden rings, chain PERFECT-centre hits into a COMBO, then grease the landing for an S grade. Three missions — day, dusk and twilight — with a full instrument cockpit. Too slow and you stall; too steep and the ground wins.</p>
     <div class="keys">
       <span>W A S D / Arrows — steer</span><span>Mouse — steer</span><span>Wheel / Shift / Ctrl — throttle</span>
       <span>Space — boost</span><span>P — pause</span><span>R — restart</span><span>M — mute</span>
@@ -87,6 +87,17 @@
 </div>
 <script>
 "use strict";
+/*
+ * Skyline Rings: Aerobatic Combo Landing
+ * - 3 mission states: day / dusk / twilight, escalating ring counts
+ * - Systems: procedural terrain, clouds, water, particles, WebAudio synth,
+ *   full HUD instruments (airspeed, altitude, vertical speed, heading,
+ *   artificial horizon, compass tape, throttle, stall/gear/boost lamps)
+ * - Scoring: ring combo chain, perfect-center bonus (PERFECT +200 /
+ *   GOOD +100 plus combo bonus), landing grade S/A/B/C, results card
+ * - Input: keyboard / mouse / touch
+ * - Zero dependencies, single file, offline, no network requests
+ */
 const cv=document.getElementById("game"),ctx=cv.getContext("2d");
 let W=0,H=0,DPR=1;
 function resize(){DPR=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;
@@ -122,7 +133,7 @@ const PALETTES=[
 const S={mode:"menu",time:0,level:1,score:0,ringsHit:0,ringsNeed:6,
   x:0,alt:120,speed:120,heading:0,bank:0,pitch:0,vspd:0,throttle:.62,dist:0,
   rings:[],particles:[],clouds:[],trees:[],nextRingZ:420,landing:false,runwayZ:0,
-  shake:0,flash:0,muted:false,mouseX:0,mouseY:0,mouseOn:false,keys:{},message:"",msgT:0};
+  shake:0,flash:0,muted:false,combo:0,bestCombo:0,perfects:0,popups:[],lastGrade:"",nextLevel:2,mouseX:0,mouseY:0,mouseOn:false,keys:{},message:"",msgT:0};
 
 for(let i=0;i<52;i++)S.clouds.push({x:hash(i*3+1)*2-1,y:hash(i*5+2)*.55,z:120+hash(i*7+3)*2600,s:.6+hash(i*11)*1.5,seed:i});
 for(let i=0;i<110;i++)S.trees.push({side:hash(i*13+4)<.5?-1:1,off:60+hash(i*17+5)*520,z:hash(i*19+6)*3000,s:.7+hash(i*23)*.9,seed:i});
@@ -131,6 +142,7 @@ function reset(level){
   S.level=level;S.ringsHit=0;S.ringsNeed=5+level;S.x=0;S.alt=130;S.speed=125;
   S.heading=(level-1)*35;S.bank=0;S.pitch=0;S.vspd=0;S.throttle=.62;S.dist=0;
   S.rings=[];S.particles=[];S.nextRingZ=520;S.landing=false;S.runwayZ=0;S.shake=0;
+  S.combo=0;S.popups=[];if(level===1){S.bestCombo=0;S.perfects=0;}
   spawnRings();
 }
 function spawnRings(){
@@ -193,15 +205,35 @@ function togglePause(){
   if(S.mode==="fly"){S.mode="pause";show("pause");if(engineGain)engineGain.gain.value=0;}
   else if(S.mode==="pause"){S.mode="fly";show(null);}
 }
+function statsLine(){
+  return "Score "+S.score+"  ·  Best combo x"+Math.max(1,S.bestCombo)+
+    "  ·  Perfect rings "+S.perfects+(S.lastGrade?"  ·  Landing grade "+S.lastGrade:"");
+}
 function gameOver(title,text){
-  S.mode="over";show("over");
+  S.combo=0;S.mode="over";show("over");
   document.getElementById("overTitle").textContent=title;
-  document.getElementById("overText").textContent=text+"  Score: "+S.score+".";
+  document.getElementById("overText").textContent=text+"  "+statsLine()+".";
+  document.getElementById("againBtn").textContent="Fly Again";
   if(engineGain)engineGain.gain.value=0;
+}
+function showSettlement(grade,bonus){
+  S.mode="landed";S.lastGrade=grade;show("over");
+  document.getElementById("overTitle").textContent="Landing Grade "+grade;
+  document.getElementById("overText").textContent=
+    "Touchdown! Landing bonus +"+bonus+".  "+statsLine()+".";
+  document.getElementById("againBtn").textContent="Next Mission";
+  if(engineGain)engineGain.gain.value=0;
+}
+function landingGrade(){
+  const sink=-S.vspd,off=Math.abs(S.x);
+  if(sink<13&&off<15&&S.speed<128)return"S";
+  if(sink<20&&off<26&&S.speed<145)return"A";
+  if(sink<28&&off<38&&S.speed<160)return"B";
+  return"C";
 }
 document.getElementById("startBtn").onclick=()=>start(1);
 document.getElementById("resumeBtn").onclick=togglePause;
-document.getElementById("againBtn").onclick=()=>start(1);
+document.getElementById("againBtn").onclick=()=>start(S.mode==="landed"?S.nextLevel:1);
 
 /* ---------- simulation ---------- */
 function update(dt){
@@ -236,25 +268,34 @@ function update(dt){
       r.passed=true;
       const dx=S.x-r.x,dy=S.alt-r.alt,d=Math.hypot(dx,dy);
       if(!S.landing&&d<r.r){
-        r.hit=true;S.ringsHit++;const pts=d<r.r*.45?250:150;S.score+=pts;
-        burst(r);blip(d<r.r*.45?1180:880,.35,"sine",.18);setTimeout(()=>blip(1560,.3,"sine",.12),90);
+        r.hit=true;S.ringsHit++;
+        const perfect=d<r.r*.45;
+        S.combo++;S.bestCombo=Math.max(S.bestCombo,S.combo);
+        if(perfect)S.perfects++;
+        const pts=(perfect?200:100)+(S.combo-1)*25;S.score+=pts;
+        S.popups.push({text:(perfect?"PERFECT":"GOOD")+" +"+pts,
+          sub:S.combo>=2?"COMBO x"+S.combo:"",t:0,perfect});
+        burst(r);blip(perfect?1180:880,.35,"sine",.18);setTimeout(()=>blip(1560,.3,"sine",.12),90);
         if(S.ringsHit>=S.ringsNeed&&!S.landing){
           S.landing=true;S.runwayZ=S.dist+2600;
           toast("All rings! Land on the runway ahead");blip(660,.4,"triangle",.18);
-        }else toast("Ring "+S.ringsHit+" / "+S.ringsNeed+"  +"+pts);
-      }else if(!S.landing){toast("Missed ring");blip(220,.3,"triangle",.1);}
+        }
+      }else if(!S.landing){
+        if(S.combo>=2)S.popups.push({text:"COMBO LOST",sub:"",t:0,perfect:false});
+        S.combo=0;toast("Missed ring");blip(220,.3,"triangle",.1);
+      }
     }
   }
 
   if(S.alt<=4){
     const overRunway=S.landing&&Math.abs(S.dist-S.runwayZ)<620&&Math.abs(S.x)<46;
     if(overRunway&&S.speed<168&&S.vspd>-34&&Math.abs(S.bank)<.45){
-      const bonus=Math.max(200,Math.round(900-Math.abs(S.x)*6-Math.max(0,S.speed-110)*3));
+      const grade=landingGrade();
+      const gradeBonus={S:500,A:350,B:200,C:100}[grade];
+      const bonus=Math.max(200,Math.round(900-Math.abs(S.x)*6-Math.max(0,S.speed-110)*3))+gradeBonus;
       S.score+=bonus;blip(523,.5,"triangle",.18);setTimeout(()=>blip(784,.6,"triangle",.18),160);
-      const lv=S.level;
-      toast("Touchdown! Landing bonus +"+bonus);
-      setTimeout(()=>{if(S.mode==="fly")start(lv+1);},1400);
-      S.mode="landed";S.alt=4;
+      S.nextLevel=S.level+1;S.alt=4;
+      showSettlement(grade,bonus);
     }else{
       S.shake=14;blip(90,.7,"sawtooth",.22);
       gameOver("Crash Landing",S.landing?"You came down off the runway or too hard.":"The valley floor is unforgiving — climb, or finish the rings and use the runway.");
@@ -278,6 +319,8 @@ function burst(r){
 function updateParticles(dt){
   for(const p of S.particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=130*dt;p.life-=dt;}
   S.particles=S.particles.filter(p=>p.life>0);
+  for(const q of S.popups)q.t+=dt;
+  S.popups=S.popups.filter(q=>q.t<1.6);
   S.shake=Math.max(0,S.shake-dt*26);
 }
 
@@ -1120,6 +1163,32 @@ function drawHUD(){
     ctx.fillStyle=L[1]?"#1a1206":"rgba(255,255,255,.55)";
     ctx.font="900 11px system-ui";ctx.textAlign="center";ctx.fillText(L[0],x+27,py+59.5);
   });
+  // combo badge: the chain is the score engine, so it shouts
+  if(S.combo>=2){
+    const pulse=1+Math.max(0,.16-(S.popups.length?S.popups[S.popups.length-1].t:1))*.9;
+    ctx.save();ctx.translate(W-128,52);ctx.scale(pulse,pulse);
+    glassPanel(-104,-30,208,60,16);
+    ctx.textAlign="center";ctx.fillStyle="#ffd94d";
+    ctx.shadowColor="rgba(255,160,20,.9)";ctx.shadowBlur=12;
+    ctx.font="900 30px system-ui";ctx.fillText("COMBO x"+S.combo,0,4);
+    ctx.shadowBlur=0;ctx.fillStyle="#ffe9b0";ctx.font="800 12.5px system-ui";
+    ctx.fillText("+"+(S.combo*25)+" BONUS PER RING",0,23);
+    ctx.restore();
+  }
+  // floating score popups: PERFECT / GOOD / COMBO LOST
+  for(const q of S.popups){
+    const a=clamp(1.6-q.t,0,1),rise=q.t*56,pop=1+Math.max(0,.28-q.t)*1.1;
+    ctx.save();ctx.translate(W/2,H*.34-rise);ctx.scale(pop,pop);ctx.globalAlpha=a;
+    ctx.textAlign="center";
+    ctx.font="900 44px system-ui";
+    ctx.lineWidth=8;ctx.strokeStyle="rgba(90,45,0,.75)";ctx.strokeText(q.text,0,0);
+    ctx.fillStyle=q.perfect?"#ffd94d":"#ffffff";
+    ctx.shadowColor=q.perfect?"rgba(255,170,20,.95)":"rgba(120,200,255,.8)";ctx.shadowBlur=16;
+    ctx.fillText(q.text,0,0);ctx.shadowBlur=0;
+    if(q.sub){ctx.font="900 24px system-ui";ctx.lineWidth=6;
+      ctx.strokeText(q.sub,0,34);ctx.fillStyle="#ffb020";ctx.fillText(q.sub,0,34);}
+    ctx.restore();
+  }
   if(S.message){
     ctx.font="900 21.5px system-ui";ctx.textAlign="center";
     const tw=ctx.measureText(S.message).width;
@@ -1153,15 +1222,25 @@ function render(){
 }
 /* screenshot scenes: ?shot=1|2|3|4 renders a composed in-flight frame */
 function applyShot(n){
-  reset(n===3?2:n===4?3:1);S.mode="fly";show(null);
-  if(n===1){S.score=650;S.ringsHit=3;S.alt=150;S.speed=148;S.heading=42;S.bank=.18;S.pitch=.08;S.throttle=.72;
-    S.rings=[{x:26,alt:168,z:S.dist+980,r:34,passed:false},{x:-70,alt:210,z:S.dist+2100,r:34,passed:false}];}
-  if(n===2){S.score=1150;S.ringsHit=5;S.alt=235;S.speed=176;S.heading=118;S.bank=-.62;S.pitch=.22;S.throttle=.88;S.x=-40;
+  reset(n===1?3:n===3?2:n===4?2:1);S.mode="fly";show(null);
+  if(n===1){S.score=1850;S.ringsHit=5;S.combo=4;S.bestCombo=4;S.perfects=3;
+    S.alt=270;S.speed=196;S.heading=335;S.bank=.61;S.pitch=.24;S.throttle=.95;S.x=30;
+    S.popups=[{text:"PERFECT +275",sub:"COMBO x4",t:.25,perfect:true}];
+    S.rings=[{x:-30,alt:300,z:S.dist+760,r:34,passed:false},
+             {x:70,alt:240,z:S.dist+1500,r:34,passed:false},
+             {x:-90,alt:320,z:S.dist+2300,r:34,passed:false}];}
+  if(n===2){S.score=1150;S.ringsHit=5;S.combo=3;S.bestCombo=3;S.perfects=2;
+    S.alt=235;S.speed=176;S.heading=118;S.bank=-.72;S.pitch=.22;S.throttle=.88;S.x=-40;
+    S.popups=[{text:"GOOD +150",sub:"COMBO x3",t:.3,perfect:false}];
     S.rings=[{x:-18,alt:252,z:S.dist+760,r:34,passed:false},{x:90,alt:190,z:S.dist+1900,r:34,passed:false}];}
-  if(n===3){S.score=2400;S.ringsHit=S.ringsNeed;S.landing=true;S.runwayZ=S.dist+1500;
-    S.alt=96;S.speed=118;S.heading=270;S.bank=.06;S.pitch=-.1;S.throttle=.42;S.message="Runway ahead — slow down and line up";}
-  if(n===4){S.score=3900;S.ringsHit=4;S.alt=310;S.speed=196;S.heading=335;S.bank=.5;S.pitch=.3;S.throttle=.95;
-    S.rings=[{x:44,alt:330,z:S.dist+860,r:34,passed:false},{x:-110,alt:260,z:S.dist+2050,r:34,passed:false}];}
+  if(n===3){S.score=2400;S.ringsHit=S.ringsNeed;S.combo=7;S.bestCombo=7;S.perfects=4;
+    S.landing=true;S.runwayZ=S.dist+1500;
+    S.alt=96;S.speed=118;S.heading=270;S.bank=.06;S.pitch=-.1;S.throttle=.42;
+    S.message="Runway ahead — slow down and line up for an S landing";}
+  if(n===4){S.score=4850;S.ringsHit=S.ringsNeed;S.combo=7;S.bestCombo=7;S.perfects=5;
+    S.landing=true;S.runwayZ=S.dist+400;S.alt=40;S.speed=112;S.heading=270;
+    S.bank=.04;S.pitch=-.04;S.throttle=.35;S.nextLevel=3;
+    showSettlement("S",1150);}
   S.time=7.3;
 }
 const shotParam=new URLSearchParams(location.search).get("shot");
